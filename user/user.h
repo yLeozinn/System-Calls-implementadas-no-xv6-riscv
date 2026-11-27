@@ -25,6 +25,15 @@ char *sys_sbrk(int, int);
 int pause(int);
 int uptime(void);
 int sync(void);
+struct utsname;
+int uname(struct utsname*);
+struct sysinfo;
+int sysinfo(struct sysinfo*);
+struct procinfo;
+int getprocs(struct procinfo*, int);
+struct rlimit;
+int getrlimit(int, struct rlimit*);
+int setrlimit(int, const struct rlimit*);
 
 // ulib.c
 int stat(const char *, struct stat *);

@@ -5,6 +5,8 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "procinfo.h"
+#include "resource.h"
 
 struct cpu cpus[NCPU];
 
@@ -124,6 +126,7 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->max_mem = RLIM_INFINITY;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -239,14 +242,13 @@ growproc(int n)
   struct proc *p = myproc();
 
   sz = p->sz;
-  if (n > 0) {
-    if (sz + n > TRAPFRAME) {
+  if(n > 0){
+    if(sz + n < sz || sz + n > p->max_mem || sz + n > TRAPFRAME)
+      return -1;
+    if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
-    if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
-      return -1;
-    }
-  } else if (n < 0) {
+  } else if(n < 0){
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
   p->sz = sz;
@@ -274,6 +276,7 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->max_mem = p->max_mem;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -700,4 +703,58 @@ procdump(void)
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
+}
+
+int
+getprocs(uint64 addr, int max)
+{
+  struct proc *p;
+  struct proc *curproc = myproc();
+  struct procinfo info;
+  int count = 0;
+
+  for(p = proc; p < &proc[NPROC] && count < max; p++) {
+    acquire(&wait_lock);
+    acquire(&p->lock);
+
+    if(p->state != UNUSED){
+      info.pid = p->pid;
+      info.ppid = p->parent ? p->parent->pid : 0;
+      info.state = p->state;
+      info.sz = p->sz;
+      safestrcpy(info.name, p->name, sizeof(info.name));
+
+      release(&p->lock);
+      release(&wait_lock);
+
+      // copia a struct deste processo para o vetor no espaço de usuario
+      if(copyout(curproc->pagetable, curproc->sz, addr + count * sizeof(info), (char *)&info, sizeof(info)) < 0)
+        return -1;
+
+      count++;
+      } else {
+      release(&p->lock);
+      release(&wait_lock);
+    }
+  }
+
+  return count;
+}
+
+void
+set_proc_memlimit(uint64 limit)
+{
+  struct proc *p = myproc();
+
+  acquire(&p->lock);
+  p->max_mem = limit;
+  release(&p->lock);
+
+  acquire(&wait_lock);
+  if(p->parent){
+    acquire(&p->parent->lock);
+    p->parent->max_mem = limit;
+    release(&p->parent->lock);
+  }
+  release(&wait_lock);
 }

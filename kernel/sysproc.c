@@ -6,6 +6,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "vm.h"
+#include "utsname.h"
+#include "sysinfo.h"
+#include "resource.h"
 
 uint64
 sys_exit(void)
@@ -59,6 +62,8 @@ sys_sbrk(void)
       return -1;
     if (addr + n > TRAPFRAME)
       return -1;
+    if (addr + n > myproc()->max_mem)
+      return -1;
     myproc()->sz += n;
   }
   return addr;
@@ -109,4 +114,107 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+uint64
+sys_uname(void)
+{
+  uint64 addr;
+  struct utsname name;
+
+  argaddr(0, &addr);
+
+  safestrcpy(name.sysname, "xv6", sizeof(name.sysname));
+  safestrcpy(name.nodename, "xv6-os", sizeof(name.nodename));
+  safestrcpy(name.release, "1.0", sizeof(name.release));
+  safestrcpy(name.version, "1.0", sizeof(name.version));
+  safestrcpy(name.machine, "riscv64", sizeof(name.machine));
+
+  struct proc *p = myproc();
+  if(copyout(p->pagetable, p->sz, addr, (char *)&name, sizeof(name)) < 0)
+    return -1;
+
+  return 0;
+}
+
+uint64
+sys_sysinfo(void)
+{
+  uint64 addr;
+  struct sysinfo info;
+
+  argaddr(0, &addr);
+
+  info.totalram = PHYSTOP - KERNBASE;
+  info.freeram = kfreemem();
+
+  struct proc *p = myproc();
+  if(copyout(p->pagetable, p->sz, addr, (char *)&info, sizeof(info)) < 0)
+    return -1;
+
+  return 0;
+}
+
+uint64
+sys_getprocs(void)
+{
+  uint64 addr;
+  int max;
+
+  argaddr(0, &addr);
+  argint(1, &max);
+
+  if(max <= 0)
+    return -1;
+
+  return getprocs(addr, max);
+}
+
+uint64
+sys_getrlimit(void)
+{
+  int resource;
+  uint64 addr;
+  struct rlimit rlim;
+  struct proc *p = myproc();
+
+  argint(0, &resource);
+  argaddr(1, &addr);
+
+  if(resource != RLIMIT_AS)
+    return -1;
+
+  acquire(&p->lock);
+  rlim.rlim_cur = p->max_mem;
+  rlim.rlim_max = p->max_mem;
+  release(&p->lock);
+
+  if(copyout(p->pagetable, p->sz, addr, (char *)&rlim, sizeof(rlim)) < 0)
+    return -1;
+
+  return 0;
+}
+
+uint64
+sys_setrlimit(void)
+{
+  int resource;
+  uint64 addr;
+  struct rlimit rlim;
+  struct proc *p = myproc();
+
+  argint(0, &resource);
+  argaddr(1, &addr);
+
+  if(resource != RLIMIT_AS)
+    return -1;
+
+  if(copyin(p->pagetable, p->sz, (char *)&rlim, addr, sizeof(rlim)) < 0)
+    return -1;
+
+  if(rlim.rlim_cur > rlim.rlim_max)
+    return -1;
+
+  set_proc_memlimit(rlim.rlim_cur);
+  return 0;
 }
